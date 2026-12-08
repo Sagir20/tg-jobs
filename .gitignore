@@ -7,3 +7,13 @@ site/
 out/
 store.enc
 *.lock
+
+# Mail assistant: never commit local state or credentials
+.mail-agent/
+__pycache__/
+*.pyc
+.env
+.env.*
+*.oauth.json
+accounts.local.json
+

@@ -1,0 +1,9 @@
+.git
+.mail-agent
+*.env
+.env*
+*secrets*.json
+**/__pycache__
+data
+site
+out

@@ -1,0 +1,2 @@
+# Local setup only. The runtime bot does not need this dependency.
+google-auth-oauthlib>=1.2,<2
