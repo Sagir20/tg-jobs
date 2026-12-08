@@ -8,6 +8,10 @@ from unittest.mock import patch, MagicMock
 
 from mail_agent.analysis import Analyzer
 from mail_agent.authorize_gmail import authorize
+from mail_agent.enroll import probe
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import padding, rsa
+import hashlib
 from mail_agent.providers import Gmail, Imap, address, make_reply, parse_message
 from mail_agent.service import Agent, digest
 from mail_agent.storage import Cipher, GitHubStore, LocalStore, SafeError, fresh_state
@@ -326,6 +330,64 @@ class StorageAndProviderTests(unittest.TestCase):
         self.assertNotIn("tools", payload)
         self.assertFalse(payload["store"])
         self.assertNotIn("to", payload["text"]["format"]["schema"]["properties"])
+
+
+class EnrollmentTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.key = rsa.generate_private_key(public_exponent=65537, key_size=3072)
+
+    def setUp(self):
+        public = self.key.public_key().public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+        self.request = {"bot_username": "Mail_Cheaker_bot", "created_at": 10, "expires_at": 100,
+                        "code_sha256": hashlib.sha256(b"private-code").hexdigest(),
+                        "public_key": base64.b64encode(public).decode()}
+        self.tg = MagicMock()
+        self.tg.call.return_value = {"is_bot": True, "username": "Mail_Cheaker_bot"}
+        self.message = {"message": {"date": 15, "from": {"id": 123}, "chat": {"type": "private", "id": 123}, "text": "/start private-code"}}
+
+    def test_correct_code_encrypts_owner_identity(self):
+        self.tg.updates.return_value = [self.message]
+        result = probe(self.tg, self.request, now=20)
+        decoded = self.key.decrypt(base64.b64decode(result["encrypted_result"]), padding.OAEP(mgf=padding.MGF1(hashes.SHA256()), algorithm=hashes.SHA256(), label=b"mail-agent-enrollment/v1"))
+        self.assertEqual(json.loads(decoded)["user_id"], 123)
+        self.assertNotIn("user_id", result)
+        self.assertEqual(self.tg.chat_id, 123)
+        self.tg.send.assert_called_once()
+
+    def test_plain_start_does_not_bind_owner(self):
+        self.message["message"]["text"] = "/start"
+        self.tg.updates.return_value = [self.message]
+        self.assertTrue(probe(self.tg, self.request, now=20)["waiting"])
+        self.tg.send.assert_not_called()
+
+    def test_wrong_code_does_not_bind_owner(self):
+        self.message["message"]["text"] = "/start wrong-code"
+        self.tg.updates.return_value = [self.message]
+        self.assertTrue(probe(self.tg, self.request, now=20)["waiting"])
+
+    def test_forwarded_code_does_not_bind_owner(self):
+        self.message["message"]["forward_origin"] = {"type": "hidden_user"}
+        self.tg.updates.return_value = [self.message]
+        self.assertTrue(probe(self.tg, self.request, now=20)["waiting"])
+
+    def test_wrong_bot_or_expired_request_stops(self):
+        with self.assertRaises(SafeError):
+            probe(self.tg, self.request, now=101)
+        self.tg.call.return_value = {"is_bot": True, "username": "different_bot"}
+        with self.assertRaises(SafeError):
+            probe(self.tg, self.request, now=20)
+
+    def test_group_and_ambiguous_proofs_are_rejected(self):
+        self.message["message"]["chat"]["type"] = "group"
+        self.tg.updates.return_value = [self.message]
+        self.assertTrue(probe(self.tg, self.request, now=20)["waiting"])
+        self.message["message"]["chat"]["type"] = "private"
+        other = copy.deepcopy(self.message)
+        other["message"]["from"]["id"] = other["message"]["chat"]["id"] = 999
+        self.tg.updates.return_value = [self.message, other]
+        with self.assertRaises(SafeError):
+            probe(self.tg, self.request, now=20)
 
 
 if __name__ == "__main__":
