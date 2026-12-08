@@ -1,0 +1,51 @@
+name: Почтовый помощник
+
+on:
+  schedule:
+    - cron: '7,22,37,52 * * * *'
+  workflow_dispatch:
+    inputs:
+      initialize:
+        description: 'Создать зашифрованную базу (только самый первый запуск)'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: mail-agent
+  cancel-in-progress: false
+
+jobs:
+  mail:
+    if: vars.MAIL_AGENT_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r mail_agent/requirements.txt
+      - name: Проверить почту и команды владельца
+        env:
+          MAIL_STORAGE: github
+          MAIL_GITHUB_TOKEN: ${{ github.token }}
+          MAIL_TG_TOKEN: ${{ secrets.MAIL_TG_TOKEN }}
+          MAIL_TG_USER_ID: ${{ secrets.MAIL_TG_USER_ID }}
+          MAIL_TG_CHAT_ID: ${{ secrets.MAIL_TG_CHAT_ID }}
+          MAIL_STATE_KEY: ${{ secrets.MAIL_STATE_KEY }}
+          MAIL_ACCOUNTS_JSON: ${{ secrets.MAIL_ACCOUNTS_JSON }}
+          MAIL_OPENAI_API_KEY: ${{ secrets.MAIL_OPENAI_API_KEY }}
+          MAIL_MODEL: ${{ vars.MAIL_MODEL }}
+          MAIL_ALLOW_SEND: ${{ vars.MAIL_ALLOW_SEND }}
+          INITIALIZE: ${{ inputs.initialize }}
+        run: |
+          if [ "$INITIALIZE" = "true" ]; then
+            python -m mail_agent --once --initialize
+          else
+            python -m mail_agent --once
+          fi

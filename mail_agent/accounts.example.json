@@ -1,0 +1,22 @@
+[
+  {
+    "id": "gmail",
+    "provider": "gmail",
+    "address": "YOUR_ADDRESS@gmail.com",
+    "client_id": "READ_ONLY_OAUTH_CLIENT_ID",
+    "client_secret": "READ_ONLY_OAUTH_CLIENT_SECRET",
+    "refresh_token": "READ_ONLY_REFRESH_TOKEN"
+  },
+  {
+    "id": "mail",
+    "provider": "mail",
+    "address": "YOUR_ADDRESS@mail.ru",
+    "password": "MAIL_RU_APP_PASSWORD"
+  },
+  {
+    "id": "yandex",
+    "provider": "yandex",
+    "address": "YOUR_ADDRESS@yandex.ru",
+    "password": "YANDEX_APP_PASSWORD"
+  }
+]
