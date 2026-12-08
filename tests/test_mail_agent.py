@@ -8,7 +8,7 @@ from unittest.mock import patch, MagicMock
 
 from mail_agent.analysis import Analyzer
 from mail_agent.authorize_gmail import authorize
-from mail_agent.enroll import probe
+from mail_agent.enroll import probe, check_configuration
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 import hashlib
@@ -354,6 +354,30 @@ class EnrollmentTests(unittest.TestCase):
         self.assertNotIn("user_id", result)
         self.assertEqual(self.tg.chat_id, 123)
         self.tg.send.assert_called_once()
+
+    def test_configured_ids_are_encrypted_without_sending_to_them(self):
+        encrypted = check_configuration(self.tg, self.request, "123", "123", now=20)
+        decoded = self.key.decrypt(base64.b64decode(encrypted), padding.OAEP(mgf=padding.MGF1(hashes.SHA256()), algorithm=hashes.SHA256(), label=b"mail-agent-enrollment/v1"))
+        self.assertEqual(json.loads(decoded)["user_id"], 123)
+        self.assertFalse(json.loads(decoded)["state_key_ready"])
+        self.tg.send.assert_not_called()
+        self.tg.updates.assert_not_called()
+
+    def test_missing_or_different_configured_ids_fail(self):
+        for user, chat in (("", ""), ("123", "999"), ("-1", "-1")):
+            with self.assertRaises(SafeError):
+                check_configuration(self.tg, self.request, user, chat, now=20)
+
+    def test_valid_state_key_check_does_not_return_the_key(self):
+        state_key = base64.b64encode(b"s" * 32).decode()
+        encrypted = check_configuration(self.tg, self.request, "123", "123", state_key, now=20)
+        decoded = self.key.decrypt(base64.b64decode(encrypted), padding.OAEP(mgf=padding.MGF1(hashes.SHA256()), algorithm=hashes.SHA256(), label=b"mail-agent-enrollment/v1"))
+        self.assertTrue(json.loads(decoded)["state_key_ready"])
+        self.assertNotIn(state_key.encode(), decoded)
+
+    def test_invalid_state_key_fails(self):
+        with self.assertRaises(SafeError):
+            check_configuration(self.tg, self.request, "123", "123", "not-a-key", now=20)
 
     def test_plain_start_does_not_bind_owner(self):
         self.message["message"]["text"] = "/start"

@@ -28,4 +28,7 @@ jobs:
       - name: Проверить токен и одноразовый код владельца
         env:
           MAIL_TG_TOKEN: ${{ secrets.MAIL_TG_TOKEN }}
+          MAIL_TG_USER_ID: ${{ secrets.MAIL_TG_USER_ID }}
+          MAIL_TG_CHAT_ID: ${{ secrets.MAIL_TG_CHAT_ID }}
+          MAIL_STATE_KEY: ${{ secrets.MAIL_STATE_KEY }}
         run: python -m mail_agent.enroll

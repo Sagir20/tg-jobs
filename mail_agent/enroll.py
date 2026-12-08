@@ -13,7 +13,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
 from .service import Telegram
-from .storage import SafeError
+from .storage import Cipher, SafeError
 
 
 def probe(tg, request, now=None):
@@ -64,9 +64,40 @@ def probe(tg, request, now=None):
     return {"bot_username": me["username"], "waiting": False, "encrypted_result": base64.b64encode(encrypted).decode()}
 
 
+def check_configuration(tg, request, user_id, chat_id, state_key="", now=None):
+    """Return configured IDs encrypted to the private setup session; never send to an unverified ID."""
+    now = time.time() if now is None else now
+    if not request["created_at"] <= now <= request["expires_at"]:
+        raise SafeError("Запрос проверки просрочен")
+    public_key = serialization.load_der_public_key(base64.b64decode(request["public_key"], validate=True))
+    if not isinstance(public_key, rsa.RSAPublicKey) or public_key.key_size < 3072:
+        raise SafeError("Некорректный ключ защиты результата")
+    me = tg.call("getMe", {})
+    if not me.get("is_bot") or me.get("username", "").lower() != request["bot_username"].lower():
+        raise SafeError("Токен принадлежит другому боту")
+    tg.check()
+    try:
+        user, chat = int(user_id), int(chat_id)
+    except (ValueError, TypeError):
+        raise SafeError("Не заполнены MAIL_TG_USER_ID и MAIL_TG_CHAT_ID") from None
+    if user <= 0 or user != chat:
+        raise SafeError("Telegram ID должны быть положительными и совпадать для личного чата")
+    if state_key:
+        Cipher(state_key)
+    payload = json.dumps({"bot_username": me["username"], "user_id": user, "chat_id": chat,
+                          "state_key_ready": bool(state_key)}).encode()
+    encrypted = public_key.encrypt(payload, padding.OAEP(mgf=padding.MGF1(hashes.SHA256()), algorithm=hashes.SHA256(), label=b"mail-agent-enrollment/v1"))
+    return base64.b64encode(encrypted).decode()
+
+
 def main():
     try:
         request = json.loads(Path("mail_agent/enrollment-request.json").read_text(encoding="utf-8"))
+        if request.get("check_configuration"):
+            encrypted = check_configuration(Telegram(os.environ["MAIL_TG_TOKEN"], 0), request,
+                os.environ.get("MAIL_TG_USER_ID"), os.environ.get("MAIL_TG_CHAT_ID"), os.environ.get("MAIL_STATE_KEY", ""))
+            print("OWNER_CONFIG_RESULT=" + encrypted)
+            return 0
         result = probe(Telegram(os.environ["MAIL_TG_TOKEN"], 0), request)
         print("BOT_VERIFIED @" + result["bot_username"])
         if result["waiting"]:
