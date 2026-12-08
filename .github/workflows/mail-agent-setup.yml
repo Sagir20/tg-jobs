@@ -31,4 +31,5 @@ jobs:
           MAIL_TG_USER_ID: ${{ secrets.MAIL_TG_USER_ID }}
           MAIL_TG_CHAT_ID: ${{ secrets.MAIL_TG_CHAT_ID }}
           MAIL_STATE_KEY: ${{ secrets.MAIL_STATE_KEY }}
+          MAIL_ACCOUNTS_JSON: ${{ secrets.MAIL_ACCOUNTS_JSON }}
         run: python -m mail_agent.enroll

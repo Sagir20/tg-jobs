@@ -8,7 +8,7 @@ from unittest.mock import patch, MagicMock
 
 from mail_agent.analysis import Analyzer
 from mail_agent.authorize_gmail import authorize
-from mail_agent.enroll import probe, check_configuration
+from mail_agent.enroll import probe, check_configuration, verify_accounts
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 import hashlib
@@ -378,6 +378,42 @@ class EnrollmentTests(unittest.TestCase):
     def test_invalid_state_key_fails(self):
         with self.assertRaises(SafeError):
             check_configuration(self.tg, self.request, "123", "123", "not-a-key", now=20)
+
+    def test_mail_configuration_is_verified_and_only_digest_returned(self):
+        configs = [{"id": "gmail", "provider": "gmail", "address": "owner@gmail.com",
+                    "client_id": "client", "client_secret": "private-secret", "refresh_token": "private-refresh"}]
+        self.request["check_mail"] = True
+        with patch.object(Gmail, "token", return_value="private-access"), patch("mail_agent.enroll.http_json", return_value={"emailAddress": "owner@gmail.com"}):
+            encrypted = check_configuration(self.tg, self.request, "123", "123", now=20, accounts_json=json.dumps(configs))
+        decoded = self.key.decrypt(base64.b64decode(encrypted), padding.OAEP(mgf=padding.MGF1(hashes.SHA256()), algorithm=hashes.SHA256(), label=b"mail-agent-enrollment/v1"))
+        result = json.loads(decoded)
+        self.assertEqual(result["accounts_ready"], ["gmail"])
+        self.assertEqual(result["accounts_digest"], hashlib.sha256(json.dumps(configs, sort_keys=True, separators=(",", ":")).encode()).hexdigest())
+        self.assertNotIn(b"private-", decoded)
+        self.assertNotIn(b"owner@gmail.com", decoded)
+        self.tg.send.assert_not_called()
+
+    def test_mail_configuration_refuses_wrong_gmail_account_and_send_credentials(self):
+        config = {"id": "gmail", "provider": "gmail", "address": "owner@gmail.com"}
+        with patch.object(Gmail, "token", return_value="token"), patch("mail_agent.enroll.http_json", return_value={"emailAddress": "other@gmail.com"}):
+            with self.assertRaises(SafeError):
+                verify_accounts(json.dumps([config]))
+        config["send_refresh_token"] = "send-token"
+        with patch.object(Gmail, "token") as token:
+            with self.assertRaises(SafeError):
+                verify_accounts(json.dumps([config]))
+            token.assert_not_called()
+
+    def test_mail_configuration_imap_probe_is_readonly_and_fetches_no_mail(self):
+        client = MagicMock()
+        client.__enter__.return_value = client
+        client.select.return_value = ("OK", [b"3"])
+        with patch("imaplib.IMAP4_SSL", return_value=client):
+            result = verify_accounts(json.dumps([{"id": "mail", "provider": "mail", "address": "owner@mail.ru", "password": "app-password"}]))
+        self.assertEqual(result["accounts_ready"], ["mail"])
+        client.select.assert_called_once_with("INBOX", readonly=True)
+        client.uid.assert_not_called()
+        client.fetch.assert_not_called()
 
     def test_plain_start_does_not_bind_owner(self):
         self.message["message"]["text"] = "/start"

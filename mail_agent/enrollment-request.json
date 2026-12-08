@@ -4,6 +4,7 @@
   "expires_at": 1796830367,
   "code_sha256": "b7b64e28569b418ca1e068142de57664b60cf026eca4079d08e2de7e197d3f36",
   "public_key": "MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAsqweaoeG0c1LErDFiDZ7R2szmUcorDvoOggZ0jQfZsm591+woHMHh5QUA11KFLjMiS7BykegiWawiEDqsrEUsaCLYbveV9XkRWeFlZp9DACL4aHfIKILegAf+JLTqqerlmn0ZWlKX/fe1pnhoeG1cSXLZ3AMUVOc1wrYNGtlncY5QYZxRaaz4ytgz+etFyk5w51y58n2XsZtBLM9sSJIjopqIJGHTtkFEUTMz9B5a9pPp98/aJ3n4omuC8IXbzMLUd+90US6sDdcOjqHG9XDB9tRNF7A2E8X6V/h49W1OEPZ0qlftmNCYGFZHzqQSt6MtAUoSduTfQTsaJXku7Np2YK8WDy0KbkWWGSHJ2v1GYWuIILRNZ2tvpsrxcXqwD7rOsXC9bjhnFBwuOVhLtUJUd1wNGVaAIz+psYcQcItccGFQRnd0Ud21ucGY3+dwS13YyknifzpXKZuRZPYghK3PN9WwaM/Sx25c+RZ6LbAlnvHOZdJ4NhVYZNW8nriAJOtAgMBAAE=",
-  "attempt": 3,
-  "check_configuration": true
+  "attempt": 4,
+  "check_configuration": true,
+  "check_mail": true
 }

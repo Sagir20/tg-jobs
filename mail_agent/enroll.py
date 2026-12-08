@@ -13,7 +13,36 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
 from .service import Telegram
-from .storage import Cipher, SafeError
+from .providers import Gmail, Imap, providers
+from .storage import Cipher, SafeError, http_json
+
+
+def verify_accounts(accounts_json):
+    """Check read access without fetching messages or returning secrets."""
+    try:
+        configs = json.loads(accounts_json)
+    except (ValueError, TypeError):
+        raise SafeError("Не заполнен корректный MAIL_ACCOUNTS_JSON") from None
+    adapters = providers(configs)
+    for adapter in adapters.values():
+        if any(value for key, value in adapter.config.items() if key.startswith("send_")):
+            raise SafeError("Для пробного запуска нужны только данные чтения")
+        if isinstance(adapter, Gmail):
+            token = adapter.token()
+            profile = http_json("https://gmail.googleapis.com/gmail/v1/users/me/profile",
+                                headers={"Authorization": "Bearer " + token})
+            if profile.get("emailAddress", "").lower() != adapter.config["address"].lower():
+                raise SafeError("Адрес Gmail не совпадает с подключённым аккаунтом")
+        elif isinstance(adapter, Imap):
+            import imaplib
+            import ssl
+            with imaplib.IMAP4_SSL(adapter.hosts[0], 993, ssl_context=ssl.create_default_context(), timeout=30) as client:
+                client.login(adapter.config["address"], adapter.config["password"])
+                status, _ = client.select("INBOX", readonly=True)
+                if status != "OK":
+                    raise SafeError("Не удалось открыть входящие только для чтения")
+    canonical = json.dumps(configs, sort_keys=True, separators=(",", ":")).encode()
+    return {"accounts_ready": sorted(adapters), "accounts_digest": hashlib.sha256(canonical).hexdigest()}
 
 
 def probe(tg, request, now=None):
@@ -64,7 +93,7 @@ def probe(tg, request, now=None):
     return {"bot_username": me["username"], "waiting": False, "encrypted_result": base64.b64encode(encrypted).decode()}
 
 
-def check_configuration(tg, request, user_id, chat_id, state_key="", now=None):
+def check_configuration(tg, request, user_id, chat_id, state_key="", now=None, accounts_json=""):
     """Return configured IDs encrypted to the private setup session; never send to an unverified ID."""
     now = time.time() if now is None else now
     if not request["created_at"] <= now <= request["expires_at"]:
@@ -84,8 +113,11 @@ def check_configuration(tg, request, user_id, chat_id, state_key="", now=None):
         raise SafeError("Telegram ID должны быть положительными и совпадать для личного чата")
     if state_key:
         Cipher(state_key)
-    payload = json.dumps({"bot_username": me["username"], "user_id": user, "chat_id": chat,
-                          "state_key_ready": bool(state_key)}).encode()
+    result = {"bot_username": me["username"], "user_id": user, "chat_id": chat,
+              "state_key_ready": bool(state_key)}
+    if request.get("check_mail"):
+        result.update(verify_accounts(accounts_json))
+    payload = json.dumps(result).encode()
     encrypted = public_key.encrypt(payload, padding.OAEP(mgf=padding.MGF1(hashes.SHA256()), algorithm=hashes.SHA256(), label=b"mail-agent-enrollment/v1"))
     return base64.b64encode(encrypted).decode()
 
@@ -95,7 +127,8 @@ def main():
         request = json.loads(Path("mail_agent/enrollment-request.json").read_text(encoding="utf-8"))
         if request.get("check_configuration"):
             encrypted = check_configuration(Telegram(os.environ["MAIL_TG_TOKEN"], 0), request,
-                os.environ.get("MAIL_TG_USER_ID"), os.environ.get("MAIL_TG_CHAT_ID"), os.environ.get("MAIL_STATE_KEY", ""))
+                os.environ.get("MAIL_TG_USER_ID"), os.environ.get("MAIL_TG_CHAT_ID"), os.environ.get("MAIL_STATE_KEY", ""),
+                accounts_json=os.environ.get("MAIL_ACCOUNTS_JSON", ""))
             print("OWNER_CONFIG_RESULT=" + encrypted)
             return 0
         result = probe(Telegram(os.environ["MAIL_TG_TOKEN"], 0), request)
