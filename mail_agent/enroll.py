@@ -30,22 +30,30 @@ def probe(tg, request, now=None):
         raise SafeError("Токен принадлежит другому боту. Проверь MAIL_TG_TOKEN")
     tg.check()
     matches = set()
-    for update in tg.updates(0):
+    updates = tg.updates(0)
+    counts = {"updates": len(updates), "private": 0, "fresh": 0, "start": 0, "code_matches": 0, "latest_date": 0}
+    for update in updates:
         message = update.get("message", {})
         actor, chat = message.get("from", {}), message.get("chat", {})
+        parts = message.get("text", "").split()
+        counts["private"] += chat.get("type") == "private"
+        counts["fresh"] += message.get("date", 0) >= request["created_at"] - 300
+        counts["start"] += len(parts) == 2 and parts[0] == "/start"
+        counts["code_matches"] += len(parts) == 2 and hmac.compare_digest(hashlib.sha256(parts[1].encode()).hexdigest(), request["code_sha256"])
+        counts["latest_date"] = max(counts["latest_date"], message.get("date", 0))
         if (chat.get("type") != "private" or actor.get("is_bot") or not isinstance(actor.get("id"), int)
                 or actor["id"] <= 0 or actor["id"] != chat.get("id")
                 or message.get("date", 0) < request["created_at"] - 300
                 or any(k in message for k in ("forward_origin", "forward_from", "forward_from_chat", "via_bot"))):
             continue
-        parts = message.get("text", "").split()
         if len(parts) != 2 or parts[0] != "/start":
             continue
         code_hash = hashlib.sha256(parts[1].encode()).hexdigest()
         if hmac.compare_digest(code_hash, request["code_sha256"]):
             matches.add(actor["id"])
     if not matches:
-        return {"bot_username": me["username"], "waiting": True}
+        encrypted = public_key.encrypt(json.dumps(counts).encode(), padding.OAEP(mgf=padding.MGF1(hashes.SHA256()), algorithm=hashes.SHA256(), label=b"mail-agent-enrollment/v1"))
+        return {"bot_username": me["username"], "waiting": True, "encrypted_diagnostic": base64.b64encode(encrypted).decode()}
     if len(matches) != 1:
         raise SafeError("Код использован разными аккаунтами. Нужен новый код")
     owner = matches.pop()
@@ -63,6 +71,7 @@ def main():
         print("BOT_VERIFIED @" + result["bot_username"])
         if result["waiting"]:
             print("ENROLLMENT_WAITING")
+            print("ENROLLMENT_DIAGNOSTIC=" + result["encrypted_diagnostic"])
         else:
             print("ENROLLMENT_RESULT=" + result["encrypted_result"])
         return 0
