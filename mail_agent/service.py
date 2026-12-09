@@ -8,6 +8,7 @@ from email.utils import make_msgid
 
 from .providers import address, line
 from .storage import SafeError, http_json
+from . import presentation as view
 
 
 def visible(text):
@@ -106,29 +107,58 @@ class Agent:
     def command(self, text):
         command, _, rest = text.strip().partition(" ")
         if command in ("/start", "/help"):
-            self.tg.send("Почтовый помощник\n/inbox — последние письма\n/read ID — сводка\n/draft ID — предложить ответ\n/reply ID ТЕКСТ — твой ответ\n/status — состояние\n\nНа GitHub команды обрабатываются при очередном запуске (обычно раз в 15 минут; возможны задержки). Для отправки нужны два отдельных нажатия. Вложения не отправляются.")
+            self.tg.send("📬 Почтовый помощник\n\nНажми «Все письма», выбери письмо и открой его кнопкой.\n\n/inbox — список писем\n/status — состояние подключения\n\nНа GitHub кнопки и команды обрабатываются при очередном запуске — примерно раз в 15 минут, иногда дольше. Открытие в боте не отмечает письмо прочитанным в Gmail.\n\n" + ("Отправка включена: для каждого письма нужны два отдельных подтверждения." if self.allow_send else "Отправка писем выключена."), view.menu())
         elif command == "/status":
             uncertain = sum(d["status"] in ("sending", "unknown") for d in self.state["drafts"].values())
-            self.tg.send(f"Ящики: {', '.join(self.adapters)}\nРежим: {self.analyzer.mode}\nОтправка: {'включена с двойным подтверждением' if self.allow_send else 'выключена'}\nПисем в базе: {len(self.state['messages'])}\nОтправок с непроверенным результатом: {uncertain}")
+            ai = "подключён" if self.analyzer.key else "не подключён — доступны темы и исходный текст"
+            text = ("ℹ️ Состояние помощника\n\nЯщики: " + ", ".join(view.ACCOUNT_NAMES.get(key, key) for key in self.adapters)
+                    + f"\nИИ-анализ: {ai}\nОтправка: {'два подтверждения для каждого письма' if self.allow_send else 'выключена'}"
+                    + f"\nПисем в списке: {len(self.state['messages'])}\n\nПроверка почты и обработка кнопок — примерно раз в 15 минут, возможны задержки GitHub.")
+            if uncertain:
+                text += f"\nОтправок с непроверенным результатом: {uncertain}"
+            self.tg.send(text, view.menu())
         elif command == "/inbox":
-            messages = list(self.state["messages"].items())[-10:]
-            self.tg.send("\n\n".join(f"{key} · {m['account']} · {m['analysis']['category']}\n{m['subject']}" for key, m in reversed(messages)) or "В базе пока нет писем")
+            self.show_inbox()
         elif command == "/read":
             message = self.get_message(rest)
-            a = message["analysis"]
-            self.tg.send(f"{rest} · {message['account']}\nОт: {message['from']}\nТема: {message['subject']}\nКатегория: {a['category']}\nСрок: {a['deadline'] or 'не указан'}\n\nСводка ИИ (может ошибаться):\n{a['summary']}\n\nПредпросмотр исходного письма (чужой текст):\n{message['body'][:1300]}")
+            self.tg.send(*view.detail(rest, message, ai_enabled=bool(self.analyzer.key)))
         elif command == "/draft":
             message = self.get_message(rest)
             body = message["analysis"].get("reply", "")
-            if not body:
-                self.tg.send(f"Нет предложения ответа. Напиши /reply {rest} ТЕКСТ_ОТВЕТА")
+            if not body or not view.analyzed(message):
+                self.tg.send("Для этого письма пока нет черновика ИИ.", view.menu())
             else:
                 self.create_draft(rest, body)
         elif command == "/reply":
             key, _, body = rest.partition(" ")
             self.create_draft(key, body)
         else:
-            self.tg.send("Используй /help. Свободный текст не исполняется как команда")
+            self.tg.send("Открой список кнопкой «Все письма» или напиши /help.", view.menu())
+
+    def show_inbox(self, page=0, keys=None, headline="📬 Письма"):
+        items = list(self.state["messages"].items())
+        if keys is not None:
+            items = [(key, message) for key, message in items if key in keys]
+        self.tg.send(*view.inbox(items, page, headline, digest=keys is not None))
+
+    def navigate(self, data):
+        pieces = data.split(":")
+        if len(pieces) != 3:
+            raise SafeError("Не удалось открыть кнопку. Нажми «Все письма» заново")
+        _, action, value = pieces
+        if action == "inbox" and value.isdigit() and len(value) <= 6:
+            self.show_inbox(page=int(value))
+        elif action == "status":
+            self.command("/status")
+        elif action in ("read", "draft"):
+            self.command(("/read " if action == "read" else "/draft ") + value)
+        elif action == "text":
+            message = self.get_message(value)
+            body = visible(message.get("body") or "Текст отсутствует.")
+            for start in range(0, len(body), 1600):
+                self.tg.send("📄 Исходный текст письма\n\n" + body[start:start + 1600], view.menu())
+        else:
+            raise SafeError("Кнопка устарела. Нажми «Все письма» заново")
 
     def get_message(self, key):
         if key not in self.state["messages"]:
@@ -167,6 +197,9 @@ class Agent:
                 f"Тема: {draft['subject']}\nВложения: нет\n\n{draft['body']}")
 
     def callback(self, data, message_id):
+        if data.startswith("ui:"):
+            self.navigate(data)
+            return
         if not isinstance(message_id, int):
             raise SafeError("У подтверждения нет исходного сообщения Telegram")
         pieces = data.split(":")
@@ -220,27 +253,52 @@ class Agent:
         self.tg.send("Письмо отправлено: " + draft["to"])
 
     def scan(self):
+        added, updated = [], []
+        analysis_failed = False
+        analysis_budget = 10
         for account, adapter in self.adapters.items():
             known = {m["remote_id"] for m in self.state["messages"].values() if m["account"] == account}
             try:
                 messages = adapter.collect(known, limit=10)
             except Exception:
-                self.tg.send(f"Не удалось проверить {account}. Проверь доступ к ящику; детали и пароли не записываются в журнал")
+                self.tg.send(f"Не удалось проверить {view.ACCOUNT_NAMES.get(account, account)}. Проверь доступ к ящику.", view.menu())
                 continue
             for message in messages:
-                try:
-                    message["analysis"] = self.analyzer.analyze(message)
-                except Exception:
-                    self.tg.send(f"Не удалось разобрать письмо из {account}. Оно будет повторно проверено позже")
-                    break
+                message["analysis"] = {"source": "pending"}
                 key = secrets.token_hex(4)
                 self.state["messages"][key] = message
                 self.save()
-                a = message["analysis"]
-                self.tg.send(f"{key} · {account} · {a['category']}\nОт: {message['from']}\nТема: {message['subject']}\n\nСводка ({self.analyzer.mode}, может ошибаться):\n{a['summary']}\nСрок: {a['deadline'] or 'не указан'}\n\n/read {key}\n/draft {key}")
+                added.append(key)
+        # A newly connected AI also processes the already imported demo records, newest first.
+        pending = sorted(self.state["messages"].items(), key=lambda item: view.timestamp(item[1]), reverse=True)
+        for key, message in pending:
+            if view.analyzed(message):
+                continue
+            if not self.analyzer.key and message.get("analysis", {}).get("source") == "none":
+                continue
+            if self.analyzer.key and (analysis_failed or analysis_budget <= 0):
+                break
+            try:
+                message["analysis"] = self.analyzer.analyze(message)
+            except Exception:
+                analysis_failed = True
+                break
+            if self.analyzer.key:
+                analysis_budget -= 1
+                updated.append(key)
+                self.save()
         # The mailbox stays unchanged. State retention doesn't reset the Telegram offset.
         cutoff = self.now() - 30 * 86400
         self.state["messages"] = {k: m for k, m in self.state["messages"].items() if m["received"] >= cutoff}
         self.state["drafts"] = {k: d for k, d in self.state["drafts"].items() if d["created"] >= cutoff}
         self.state["last_scan"] = self.now()
+        self.save()
+        if analysis_failed:
+            self.tg.send("ИИ не смог завершить разбор. Письма сохранены: темы и исходный текст доступны. Разбор повторится при следующей проверке.", view.menu())
+        if added or updated:
+            headline = f"📬 Добавлено в список: {len(added)}" if added else f"✨ Разобрано ИИ: {len(updated)}"
+            self.show_inbox(keys=set(added + updated), headline=headline)
+        elif self.state.get("interface_version") != 2:
+            self.show_inbox(headline="📬 Новый вид списка писем")
+        self.state["interface_version"] = 2
         self.save()
