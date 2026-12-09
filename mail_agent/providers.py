@@ -131,10 +131,13 @@ class Gmail:
         result = http_json(base + "/messages?" + query, headers=headers)
         result_messages = []
         candidates = [m for m in result.get("messages", []) if m["id"] not in known]
-        for item in reversed(candidates[-limit:]):
+        for item in reversed(candidates[:limit]):
             raw = http_json(base + "/messages/" + item["id"] + "?format=raw", headers=headers)
             parsed = parse_message(base64.urlsafe_b64decode(raw["raw"] + "==="), self.config["id"], item["id"])
             parsed["thread_id"] = raw.get("threadId", "")
+            parsed["unread"] = "UNREAD" in raw.get("labelIds", [])
+            if raw.get("internalDate", "").isdigit():
+                parsed["sent_at"] = int(raw["internalDate"]) / 1000
             result_messages.append(parsed)
         return result_messages
 

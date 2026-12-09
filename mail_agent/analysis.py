@@ -34,7 +34,7 @@ class Analyzer:
     def analyze(self, message):
         if not self.key:
             # Explicit, deterministic demo: do not claim an LLM analyzed the message.
-            return {"category": "уведомления", "summary": message["subject"][:400], "deadline": "", "reply": ""}
+            return {"source": "none", "category": "", "summary": "", "deadline": "", "reply": ""}
         payload = {"model": self.model, "store": False, "max_output_tokens": 1200,
                    "instructions": INSTRUCTIONS,
                    "input": json.dumps({k: message[k] for k in ("from", "subject", "body", "date")}, ensure_ascii=False),
@@ -50,6 +50,6 @@ class Analyzer:
             for name, length in (("summary", 600), ("deadline", 160), ("reply", 1000)):
                 if not isinstance(data[name], str) or len(data[name]) > length:
                     raise ValueError()
-            return data
+            return {**data, "source": "ai"}
         except (ValueError, KeyError, TypeError):
             raise SafeError("ИИ вернул некорректный результат; письмо не обработано") from None
