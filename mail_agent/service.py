@@ -50,6 +50,12 @@ class Telegram:
         except SafeError:
             pass
 
+    def send_html(self, text, silent=False):
+        # Only presentation.native_messages generates this HTML. All mail/model data is escaped there.
+        return self.call('sendMessage', {'chat_id': self.chat_id, 'text': visible(text),
+            'parse_mode': 'HTML', 'protect_content': True, 'disable_notification': silent,
+            'link_preview_options': {'is_disabled': True}})['message_id']
+
 
 def digest(draft):
     keys = ("account", "sender", "source", "to", "subject", "body", "message_id", "thread_id", "outgoing_id")
@@ -107,7 +113,7 @@ class Agent:
     def command(self, text):
         command, _, rest = text.strip().partition(" ")
         if command in ("/start", "/help"):
-            self.tg.send("📬 Почтовый помощник\n\nНажми «Все письма», выбери письмо и открой его кнопкой.\n\n/inbox — список писем\n/status — состояние подключения\n\nНа GitHub кнопки и команды обрабатываются при очередном запуске — примерно раз в 15 минут, иногда дольше. Открытие в боте не отмечает письмо прочитанным в Gmail.\n\n" + ("Отправка включена: для каждого письма нужны два отдельных подтверждения." if self.allow_send else "Отправка писем выключена."), view.menu())
+            self.tg.send("📬 Почтовый помощник\n\nТекст письма находится внутри сворачиваемой цитаты. Нажми стрелку в цитате — она раскроется сразу, без ожидания бота.\n\n/inbox — последние 5 писем\n/inbox 2 — следующая страница\n/status — состояние подключения\n\nНовые письма и команды обрабатываются при очередном запуске GitHub. Старые кнопки «Открыть» относятся к прежнему формату.\n\n" + ("Отправка включена: для каждого письма нужны два отдельных подтверждения." if self.allow_send else "Отправка писем выключена."))
         elif command == "/status":
             uncertain = sum(d["status"] in ("sending", "unknown") for d in self.state["drafts"].values())
             ai = "подключён" if self.analyzer.key else "не подключён — доступны темы и исходный текст"
@@ -116,12 +122,14 @@ class Agent:
                     + f"\nПисем в списке: {len(self.state['messages'])}\n\nПроверка почты и обработка кнопок — примерно раз в 15 минут, возможны задержки GitHub.")
             if uncertain:
                 text += f"\nОтправок с непроверенным результатом: {uncertain}"
-            self.tg.send(text, view.menu())
+            self.tg.send(text)
         elif command == "/inbox":
-            self.show_inbox()
+            if rest and not re.fullmatch(r'[1-9]\d{0,3}', rest):
+                raise SafeError('Напиши /inbox или /inbox 2 для следующей страницы')
+            self.show_cards(page=int(rest) - 1 if rest else 0)
         elif command == "/read":
-            message = self.get_message(rest)
-            self.tg.send(*view.detail(rest, message, ai_enabled=bool(self.analyzer.key)))
+            self.get_message(rest)
+            self.show_cards(keys={rest})
         elif command == "/draft":
             message = self.get_message(rest)
             body = message["analysis"].get("reply", "")
@@ -141,22 +149,42 @@ class Agent:
             items = [(key, message) for key, message in items if key in keys]
         self.tg.send(*view.inbox(items, page, headline, digest=keys is not None))
 
+    def show_cards(self, keys=None, headline='📬 Письма', page=0):
+        items = sorted(self.state['messages'].items(), key=lambda item: view.timestamp(item[1]), reverse=True)
+        introduction = headline + '\nТекст раскрывается стрелкой в цитате — сразу, без ожидания бота.'
+        if keys is not None:
+            items = [(key, message) for key, message in items if key in keys]
+        else:
+            pages = max(1, (len(items) + view.PAGE_SIZE - 1) // view.PAGE_SIZE)
+            page = min(max(0, page), pages - 1)
+            items = items[page * view.PAGE_SIZE:(page + 1) * view.PAGE_SIZE]
+            introduction += f'\nСтраница {page + 1} из {pages}.'
+            if page + 1 < pages:
+                introduction += f' Следующая: /inbox {page + 2}'
+        if not self.analyzer.key:
+            introduction += '\nИИ-анализ пока не подключён — показан исходный текст.'
+        if not items:
+            self.tg.send('Пока нет писем. Они появятся после проверки почты.')
+            return
+        for number, payload in enumerate(view.native_messages(items, introduction)):
+            if number:
+                time.sleep(1.05)
+            self.tg.send_html(payload, silent=number > 0)
+
     def navigate(self, data):
         pieces = data.split(":")
         if len(pieces) != 3:
             raise SafeError("Не удалось открыть кнопку. Нажми «Все письма» заново")
         _, action, value = pieces
         if action == "inbox" and value.isdigit() and len(value) <= 6:
-            self.show_inbox(page=int(value))
+            self.show_cards(page=int(value))
         elif action == "status":
             self.command("/status")
         elif action in ("read", "draft"):
             self.command(("/read " if action == "read" else "/draft ") + value)
         elif action == "text":
-            message = self.get_message(value)
-            body = visible(message.get("body") or "Текст отсутствует.")
-            for start in range(0, len(body), 1600):
-                self.tg.send("📄 Исходный текст письма\n\n" + body[start:start + 1600], view.menu())
+            self.get_message(value)
+            self.show_cards(keys={value}, headline='📄 Исходный текст письма')
         else:
             raise SafeError("Кнопка устарела. Нажми «Все письма» заново")
 
@@ -297,8 +325,8 @@ class Agent:
             self.tg.send("ИИ не смог завершить разбор. Письма сохранены: темы и исходный текст доступны. Разбор повторится при следующей проверке.", view.menu())
         if added or updated:
             headline = f"📬 Добавлено в список: {len(added)}" if added else f"✨ Разобрано ИИ: {len(updated)}"
-            self.show_inbox(keys=set(added + updated), headline=headline)
-        elif self.state.get("interface_version") != 2:
-            self.show_inbox(headline="📬 Новый вид списка писем")
-        self.state["interface_version"] = 2
+            self.show_cards(keys=set(added + updated), headline=headline)
+        elif self.state.get("interface_version") != 4:
+            self.show_cards(headline="📬 Новый формат: сворачиваемые письма")
+        self.state["interface_version"] = 4
         self.save()
