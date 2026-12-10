@@ -40,6 +40,9 @@ class Telegram:
     def answer(self, _):
         pass
 
+    def send_html(self, text, silent=False):
+        return self.send(text)
+
 
 class Mailbox:
     config = {"address": "owner@gmail.com"}
@@ -244,8 +247,8 @@ class MailInterfaceTests(unittest.TestCase):
         self.assertNotIn("Сводка", text)
         self.assertNotIn("уведомления", text)
         self.assertNotIn("/read", text)
-        read_buttons = [b for row in buttons for b in row if b['callback_data'].startswith('ui:read:')]
-        self.assertEqual(len(read_buttons), 5)
+        self.assertIsNone(buttons)
+        self.assertEqual(text.count('<blockquote expandable>'), 10)
         for key in self.state['messages']:
             self.assertNotIn(key, text)
         self.agent.scan()
@@ -340,6 +343,50 @@ class MailInterfaceTests(unittest.TestCase):
         self.assertEqual(len(sent), 1)
         self.assertIn('Original body.', sent[0])
         self.assertEqual(self.box.sent, [])
+
+    def test_native_quotes_escape_mail_html_and_need_no_callback(self):
+        message = self.message(1)
+        message['from'] = 'Sender <sender@example.com>'
+        message['subject'] = '<b>Fake header</b> & subject'
+        message['body'] = '</blockquote><a href="https://evil.example/steal">Attack</a>\n\nText'
+        payload = presentation.native_messages([('private-key', message)])[0]
+        self.assertIn('<blockquote expandable>', payload)
+        self.assertIn('&lt;/blockquote&gt;', payload)
+        self.assertNotIn('<a href=', payload)
+        self.assertNotIn('private-key', payload)
+        self.assertNotIn('callback_data', payload)
+
+    def test_long_unicode_mail_is_split_without_losing_content(self):
+        from html.parser import HTMLParser
+        class QuoteReader(HTMLParser):
+            def __init__(self):
+                super().__init__(); self.quoted = False; self.parts = []
+            def handle_starttag(self, tag, attrs):
+                if tag == 'blockquote': self.quoted = True
+            def handle_endtag(self, tag):
+                if tag == 'blockquote': self.quoted = False
+            def handle_data(self, data):
+                if self.quoted: self.parts.append(data)
+        message = self.message(1)
+        message['body'] = ('😀 & <original>\n' * 700).strip()
+        quoted = []
+        for payload in presentation.native_messages([('abc', message)], 'Intro'):
+            plain = QuoteReader(); plain.feed(payload); quoted.extend(plain.parts)
+            # Strip only our markup, then unescape entities, to measure actual text length.
+            import html, re
+            text = html.unescape(re.sub(r'<[^>]+>', '', payload))
+            self.assertLessEqual(presentation.text_units(text), 3800)
+        self.assertEqual(''.join(quoted), presentation.mail_text(message['body']))
+
+    def test_html_delivery_disables_previews_and_has_no_callback_buttons(self):
+        tg = ApiTelegram('123:test-token', 123)
+        with patch.object(tg, 'call', return_value={'message_id': 10}) as api:
+            tg.send_html('<blockquote expandable>Safe escaped text</blockquote>')
+        payload = api.call_args.args[1]
+        self.assertEqual(payload['parse_mode'], 'HTML')
+        self.assertTrue(payload['protect_content'])
+        self.assertTrue(payload['link_preview_options']['is_disabled'])
+        self.assertNotIn('reply_markup', payload)
 
 
 class StorageAndProviderTests(unittest.TestCase):

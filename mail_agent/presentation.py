@@ -3,6 +3,7 @@ from datetime import datetime, timezone, timedelta
 from email.utils import parseaddr, parsedate_to_datetime
 import unicodedata
 import re
+from html import escape
 
 ACCOUNT_NAMES = {"gmail": "Gmail", "mail": "Mail.ru", "yandex": "Яндекс"}
 MOSCOW = timezone(timedelta(hours=3))
@@ -19,6 +20,63 @@ def mail_text(value):
     """Normalize layout whitespace without rewriting, translating or removing paragraphs."""
     lines = [re.sub(r'[^\S\r\n]+', ' ', line).strip() for line in str(value or '').splitlines()]
     return re.sub(r'\n{3,}', '\n\n', '\n'.join(lines)).strip()
+
+
+def text_units(text):
+    return len(text.encode('utf-16-le')) // 2
+
+
+def text_chunks(text, limit):
+    current, size = [], 0
+    for character in text:
+        cost = 2 if ord(character) > 0xffff else 1
+        if current and size + cost > limit:
+            yield ''.join(current)
+            current, size = [], 0
+        current.append(character)
+        size += cost
+    if current:
+        yield ''.join(current)
+
+
+def native_messages(items, introduction=''):
+    """Expandable quotes are native Telegram controls: no callback/server on expansion."""
+    output, grouped, size = [], [], 0
+    if introduction:
+        grouped.append(escape(introduction))
+        size = text_units(introduction)
+    for _, message in sorted(items, key=lambda item: timestamp(item[1]), reverse=True):
+        metadata = ' · '.join(item for item in (ACCOUNT_NAMES.get(message['account'], message['account']), date_label(message)) if item)
+        heading = sender(message) + ' · ' + metadata
+        subject = clean(message.get('subject') or 'Без темы', 240)
+        analysis_text = ''
+        if analyzed(message):
+            analysis = message['analysis']
+            analysis_text = 'ИИ: ' + clean(analysis.get('category'), 60) + '\n' + mail_text(analysis.get('summary', ''))
+            if analysis.get('deadline'):
+                analysis_text += '\nСрок из письма: ' + clean(analysis['deadline'], 160)
+        header_plain = heading + '\n' + subject + ('\n' + analysis_text if analysis_text else '')
+        header_html = '<b>' + escape(heading) + '</b>\n' + escape(subject)
+        if analysis_text:
+            header_html += '\n' + escape(analysis_text)
+        body = mail_text(message.get('body')) or 'Текст отсутствует.'
+        # Leave space for metadata, continuation labels and separators; count UTF-16 conservatively.
+        budget = min(2800, 3600 - text_units(header_plain) - 70)
+        if budget < 1:
+            raise ValueError('Mail card header too large')
+        chunks = list(text_chunks(body, budget))
+        for index, chunk in enumerate(chunks):
+            continuation = f'\nПродолжение {index + 1}/{len(chunks)}' if index else ''
+            block = header_html + escape(continuation) + '\n<blockquote expandable>' + escape(chunk) + '</blockquote>'
+            cost = text_units(header_plain + continuation + '\n' + chunk)
+            if grouped and size + cost + 2 > 3800:
+                output.append('\n\n'.join(grouped))
+                grouped, size = [], 0
+            grouped.append(block)
+            size += cost + (2 if size else 0)
+    if grouped:
+        output.append('\n\n'.join(grouped))
+    return output
 
 
 def sender(message):
