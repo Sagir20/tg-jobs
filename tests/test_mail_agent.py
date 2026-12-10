@@ -13,7 +13,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 import hashlib
 from mail_agent.providers import Gmail, Imap, address, make_reply, parse_message
-from mail_agent.service import Agent, digest
+from mail_agent.service import Agent, digest, Telegram as ApiTelegram
 from mail_agent import presentation
 from mail_agent.storage import Cipher, GitHubStore, LocalStore, SafeError, fresh_state
 
@@ -258,7 +258,7 @@ class MailInterfaceTests(unittest.TestCase):
         self.click('ui:read:legacy')
         text, buttons = self.tg.sent[-1]
         self.assertIn('ИИ-анализ пока не подключён', text)
-        self.assertIn('Фрагмент исходного письма', text)
+        self.assertIn('Текст письма:', text)
         self.assertNotIn('Категория:', text)
         self.assertNotIn('Срок:', text)
         self.assertNotIn('Сводка ИИ', text)
@@ -307,6 +307,39 @@ class MailInterfaceTests(unittest.TestCase):
         text, buttons = presentation.inbox([('abc', message)])
         self.assertNotIn('\u202e', text)
         self.assertNotIn('\u202e', str(buttons))
+
+    def test_mail_whitespace_is_compact_without_changing_stored_original(self):
+        message = self.message(1)
+        original = '   Hello\u00a0\u00a0there,   \r\n\r\n   \r\n\t\r\n   First\t paragraph.   \r\n\r\n\r\n  Regards,  \r\n  Sender'
+        message['body'] = original
+        self.state['messages']['abc'] = message
+        expected = 'Hello there,\n\nFirst paragraph.\n\nRegards,\nSender'
+        self.assertEqual(presentation.mail_text(original), expected)
+        self.click('ui:read:abc')
+        self.assertIn(expected, self.tg.sent[-1][0])
+        self.assertNotIn('\n\n\n', self.tg.sent[-1][0])
+        self.click('ui:text:abc')
+        self.assertIn(expected, self.tg.sent[-1][0])
+        self.assertEqual(self.state['messages']['abc']['body'], original)
+
+    def test_expired_callback_acknowledgement_does_not_prevent_opening_mail(self):
+        tg = ApiTelegram('123:test-token', 123)
+        sent = []
+        def api(method, data):
+            if method == 'answerCallbackQuery':
+                raise SafeError('Сервис вернул HTTP 400')
+            if method == 'sendMessage':
+                sent.append(data['text'])
+                return {'message_id': 10}
+            raise AssertionError('Unexpected Telegram method')
+        self.state['messages']['abc'] = self.message(1)
+        agent = Agent(self.store, self.state, tg, 123, 123, {'gmail': self.box}, Analyzer(), False)
+        with patch.object(tg, 'call', side_effect=api):
+            agent.handle({'update_id': 1, 'callback_query': {'id': 'expired', 'data': 'ui:read:abc',
+                'from': {'id': 123}, 'message': {'message_id': 10, 'chat': {'id': 123, 'type': 'private'}}}})
+        self.assertEqual(len(sent), 1)
+        self.assertIn('Original body.', sent[0])
+        self.assertEqual(self.box.sent, [])
 
 
 class StorageAndProviderTests(unittest.TestCase):

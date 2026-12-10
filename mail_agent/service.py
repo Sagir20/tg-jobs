@@ -154,7 +154,7 @@ class Agent:
             self.command(("/read " if action == "read" else "/draft ") + value)
         elif action == "text":
             message = self.get_message(value)
-            body = visible(message.get("body") or "Текст отсутствует.")
+            body = visible(view.mail_text(message.get("body")) or "Текст отсутствует.")
             for start in range(0, len(body), 1600):
                 self.tg.send("📄 Исходный текст письма\n\n" + body[start:start + 1600], view.menu())
         else:
@@ -298,7 +298,7 @@ class Agent:
         if added or updated:
             headline = f"📬 Добавлено в список: {len(added)}" if added else f"✨ Разобрано ИИ: {len(updated)}"
             self.show_inbox(keys=set(added + updated), headline=headline)
-        elif self.state.get("interface_version") != 2:
+        elif self.state.get("interface_version") != 3:
             self.show_inbox(headline="📬 Новый вид списка писем")
-        self.state["interface_version"] = 2
+        self.state["interface_version"] = 3
         self.save()

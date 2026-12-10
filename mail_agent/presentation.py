@@ -2,6 +2,7 @@
 from datetime import datetime, timezone, timedelta
 from email.utils import parseaddr, parsedate_to_datetime
 import unicodedata
+import re
 
 ACCOUNT_NAMES = {"gmail": "Gmail", "mail": "Mail.ru", "yandex": "Яндекс"}
 MOSCOW = timezone(timedelta(hours=3))
@@ -12,6 +13,12 @@ def clean(value, limit=180):
     text = " ".join(str(value or "").split())
     text = "".join(c for c in text if unicodedata.category(c) not in ("Cc", "Cf"))
     return text if len(text) <= limit else text[:limit - 1] + "…"
+
+
+def mail_text(value):
+    """Normalize layout whitespace without rewriting, translating or removing paragraphs."""
+    lines = [re.sub(r'[^\S\r\n]+', ' ', line).strip() for line in str(value or '').splitlines()]
+    return re.sub(r'\n{3,}', '\n\n', '\n'.join(lines)).strip()
 
 
 def sender(message):
@@ -57,9 +64,9 @@ def inbox(items, page=0, headline="📬 Письма", digest=False):
     pages = max(1, (len(items) + PAGE_SIZE - 1) // PAGE_SIZE)
     page = min(max(0, page), pages - 1)
     selected = items[page * PAGE_SIZE:(page + 1) * PAGE_SIZE]
-    lines = [headline, "Последние входящие, включая прочитанные."]
+    lines = [headline, "Входящие, включая прочитанные."]
     if any(not analyzed(message) for _, message in selected):
-        lines.append("Без отметки «ИИ» показаны только исходные темы писем.")
+        lines.append("Исходные темы писем, без ИИ-разбора.")
     buttons = []
     for number, (key, message) in enumerate(selected, start=page * PAGE_SIZE + 1):
         meta = [ACCOUNT_NAMES.get(message["account"], message["account"]), date_label(message)]
@@ -85,13 +92,13 @@ def inbox(items, page=0, headline="📬 Письма", digest=False):
         if navigation:
             buttons.append(navigation)
     buttons.extend(menu())
+    lines.extend(["", "⏳ Кнопки отвечают при следующем запуске бота."])
     return "\n".join(lines), buttons
 
 
 def detail(key, message, ai_enabled=False):
-    lines = ["✉️ " + sender(message), ACCOUNT_NAMES.get(message["account"], message["account"])]
-    if date_label(message, full=True):
-        lines.append("Дата письма: " + date_label(message, full=True))
+    metadata = [ACCOUNT_NAMES.get(message["account"], message["account"]), date_label(message, full=True)]
+    lines = ["✉️ " + sender(message), ' · '.join(item for item in metadata if item)]
     lines.extend(["От: " + clean(message.get("from"), 320),
                   "Тема: " + clean(message.get("subject") or "Без темы", 240)])
     if message.get("unread") is not None:
@@ -105,8 +112,11 @@ def detail(key, message, ai_enabled=False):
         lines.append("Сводку и сроки стоит сверить с письмом.")
     else:
         lines.extend(["", "ИИ ещё не разобрал это письмо." if ai_enabled else "ИИ-анализ пока не подключён."])
-    lines.extend(["", "Фрагмент исходного письма:", message.get("body", "")[:1300] or "Текст отсутствует."])
-    buttons = [[{"text": "📄 Полный текст", "callback_data": "ui:text:" + key}]]
+    body = mail_text(message.get('body')) or 'Текст отсутствует.'
+    preview = body[:1300].rstrip()
+    truncated = len(body) > 1300
+    lines.extend(["", "Фрагмент письма:" if truncated else "Текст письма:", preview + ('…' if truncated else '')])
+    buttons = [[{"text": "📄 Полный текст", "callback_data": "ui:text:" + key}]] if truncated else []
     if analyzed(message) and message["analysis"].get("reply"):
         buttons.append([{"text": "✍️ Посмотреть черновик ответа", "callback_data": "ui:draft:" + key}])
     buttons.extend(menu())
