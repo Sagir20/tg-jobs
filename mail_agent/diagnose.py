@@ -11,6 +11,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from .service import Agent, Telegram
 from .analysis import Analyzer
+from . import presentation as view
 from .storage import GitHubStore, SafeError
 
 
@@ -81,7 +82,19 @@ def main():
         tg.check()
         store = GitHubStore(os.environ['GITHUB_REPOSITORY'], os.environ['MAIL_GITHUB_TOKEN'], os.environ['MAIL_STATE_KEY'])
         state = store.load()
-        if request.get('watch_seconds'):
+        if request.get('preview_sender'):
+            if owner <= 0 or owner != chat:
+                raise SafeError('Invalid owner configuration')
+            selected = sorted(((key, message) for key, message in state['messages'].items()
+                               if view.sender(message).casefold() == request['preview_sender'].casefold()),
+                              key=lambda item: view.timestamp(item[1]), reverse=True)
+            if not selected:
+                raise SafeError('No matching message for preview')
+            adapters = {key: SimpleNamespace(config={'address': identity}) for key, identity in state['accounts'].items()}
+            agent = Agent(store, state, tg, owner, chat, adapters, Analyzer(), allow_send=False)
+            agent.show_cards(keys={selected[0][0]}, headline='📬 Проверка нового формата: текст раскрывается в цитате')
+            result = {'phase': 'native_preview', 'delivered': 1}
+        elif request.get('watch_seconds'):
             result = watch_buttons(tg, store, state, owner, chat, request['watch_seconds'])
         else:
             result = inspect_queue(tg, state, owner, chat)
