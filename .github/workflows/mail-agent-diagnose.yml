@@ -6,7 +6,7 @@ on:
     paths: ['mail_agent/diagnostic-request.json']
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: mail-agent
@@ -15,7 +15,7 @@ concurrency:
 jobs:
   diagnose:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
         with:
