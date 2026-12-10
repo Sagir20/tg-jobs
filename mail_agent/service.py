@@ -128,8 +128,8 @@ class Agent:
                 raise SafeError('Напиши /inbox или /inbox 2 для следующей страницы')
             self.show_cards(page=int(rest) - 1 if rest else 0)
         elif command == "/read":
-            message = self.get_message(rest)
-            self.tg.send(*view.detail(rest, message, ai_enabled=bool(self.analyzer.key)))
+            self.get_message(rest)
+            self.show_cards(keys={rest})
         elif command == "/draft":
             message = self.get_message(rest)
             body = message["analysis"].get("reply", "")
@@ -177,16 +177,14 @@ class Agent:
             raise SafeError("Не удалось открыть кнопку. Нажми «Все письма» заново")
         _, action, value = pieces
         if action == "inbox" and value.isdigit() and len(value) <= 6:
-            self.show_inbox(page=int(value))
+            self.show_cards(page=int(value))
         elif action == "status":
             self.command("/status")
         elif action in ("read", "draft"):
             self.command(("/read " if action == "read" else "/draft ") + value)
         elif action == "text":
-            message = self.get_message(value)
-            body = visible(view.mail_text(message.get("body")) or "Текст отсутствует.")
-            for start in range(0, len(body), 1600):
-                self.tg.send("📄 Исходный текст письма\n\n" + body[start:start + 1600], view.menu())
+            self.get_message(value)
+            self.show_cards(keys={value}, headline='📄 Исходный текст письма')
         else:
             raise SafeError("Кнопка устарела. Нажми «Все письма» заново")
 

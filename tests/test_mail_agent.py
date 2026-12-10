@@ -261,12 +261,12 @@ class MailInterfaceTests(unittest.TestCase):
         self.click('ui:read:legacy')
         text, buttons = self.tg.sent[-1]
         self.assertIn('ИИ-анализ пока не подключён', text)
-        self.assertIn('Текст письма:', text)
+        self.assertIn('<blockquote expandable>', text)
         self.assertNotIn('Категория:', text)
         self.assertNotIn('Срок:', text)
         self.assertNotIn('Сводка ИИ', text)
         self.assertNotIn('legacy', text)
-        self.assertFalse(any(b['callback_data'].startswith('ui:draft:') for row in buttons for b in row))
+        self.assertIsNone(buttons)
         self.assertEqual(self.state['drafts'], {})
         self.assertEqual(self.box.sent, [])
 
@@ -280,11 +280,9 @@ class MailInterfaceTests(unittest.TestCase):
             self.click(f'ui:inbox:{page}')
             text, buttons = self.tg.sent[-1]
             self.assertIn(f'Страница {page + 1} из 3', text)
-            for row in buttons:
-                for button in row:
-                    self.assertLessEqual(len(button['callback_data'].encode()), 64)
-                    if button['callback_data'].startswith('ui:read:'):
-                        found.add(button['callback_data'].split(':')[2])
+            self.assertIsNone(buttons)
+            import re
+            found.update(re.findall(r'Original subject (\d+)', text))
         self.assertEqual(found, set(self.state['messages']))
         self.assertEqual(self.box.sent, [])
 
@@ -302,7 +300,7 @@ class MailInterfaceTests(unittest.TestCase):
         self.assertTrue(presentation.analyzed(self.state['messages'][key]))
         self.click('ui:read:' + key)
         self.assertIn('Сводка на русском', self.tg.sent[-1][0])
-        self.assertIn('Категория: рассылки', self.tg.sent[-1][0])
+        self.assertIn('ИИ: рассылки', self.tg.sent[-1][0])
 
     def test_sender_control_characters_cannot_disguise_a_button(self):
         message = self.message(1)
